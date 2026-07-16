@@ -2,29 +2,23 @@
 // Supabase Edge Function: auth
 // Handles: GET /auth/me, POST /auth/login, POST /auth/logout
 //
-// This is an optional thin wrapper around Supabase Auth that returns
-// the enriched user object with `is_admin` from public.users.
+// Thin wrapper around Supabase Auth that returns the enriched user object
+// with `is_admin` from public.users.
 // ============================================================================
 
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "@supabase/supabase-js";
+import { CORS_HEADERS, corsResponse } from "../_shared/cors.ts";
+import { getSupabaseAdmin } from "../_shared/auth.ts";
 
 const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
 const PROJECT_ANON_KEY = Deno.env.get("PROJECT_ANON_KEY")!;
-const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
 
-const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
-
-serve(async (req: Request) => {
+Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const method = req.method;
-  const headers = {
-    "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
-  };
 
   if (method === "OPTIONS") {
-    return new Response(null, { headers, status: 204 });
+    return corsResponse();
   }
 
   const path = url.pathname.replace(/^\/auth\/?/, "");
@@ -33,77 +27,74 @@ serve(async (req: Request) => {
     switch (method) {
       case "GET": {
         if (path === "me" || path === "") {
-          return await handleMe(req, headers);
+          return await handleMe(req);
         }
-        return new Response(JSON.stringify({ message: "Not found" }), { headers, status: 404 });
+        return new Response(JSON.stringify({ message: "Not found" }), { headers: CORS_HEADERS, status: 404 });
       }
       case "POST": {
         if (path === "login") {
-          return await handleLogin(req, headers);
+          return await handleLogin(req);
         }
         if (path === "logout") {
-          return await handleLogout(req, headers);
+          return await handleLogout(req);
         }
-        return new Response(JSON.stringify({ message: "Not found" }), { headers, status: 404 });
+        return new Response(JSON.stringify({ message: "Not found" }), { headers: CORS_HEADERS, status: 404 });
       }
       default:
-        return new Response(JSON.stringify({ message: "Method not allowed" }), { headers, status: 405 });
+        return new Response(JSON.stringify({ message: "Method not allowed" }), { headers: CORS_HEADERS, status: 405 });
     }
   } catch (error) {
     console.error("Error:", error);
     return new Response(
       JSON.stringify({ message: "Internal server error", error: String(error) }),
-      { headers, status: 500 },
+      { headers: CORS_HEADERS, status: 500 },
     );
   }
 });
 
 // GET /auth/me — returns enriched user with is_admin from public.users
-async function handleMe(req: Request, headers: Record<string, string>) {
+async function handleMe(req: Request) {
   const authHeader = req.headers.get("Authorization");
   if (!authHeader?.startsWith("Bearer ")) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
+    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers: CORS_HEADERS, status: 401 });
   }
 
   const token = authHeader.replace("Bearer ", "");
-  const { data: { user }, error } = await supabase.auth.getUser(token);
+  const { data: { user }, error } = await getSupabaseAdmin().auth.getUser(token);
 
   if (error || !user) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
+    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers: CORS_HEADERS, status: 401 });
   }
 
-  // Enrich with public.users data
-  const { data: profile } = await supabase
+  const { data: profile } = await getSupabaseAdmin()
     .from("users")
     .select("id, name, email, is_admin, created_at")
     .eq("id", user.id)
     .single();
 
-  return new Response(JSON.stringify({ data: profile || user }), { headers, status: 200 });
+  return new Response(JSON.stringify({ data: profile || user }), { headers: CORS_HEADERS, status: 200 });
 }
 
 // POST /auth/login — proxy to Supabase Auth and enrich with user data
-async function handleLogin(req: Request, headers: Record<string, string>) {
+async function handleLogin(req: Request) {
   const body = await req.json();
   const { email, password } = body;
 
   if (!email || !password) {
     return new Response(
       JSON.stringify({ message: "The email and password fields are required." }),
-      { headers, status: 422 },
+      { headers: CORS_HEADERS, status: 422 },
     );
   }
 
-  // Use Supabase Auth to authenticate
   const authClient = createClient(PROJECT_URL, PROJECT_ANON_KEY);
   const { data, error } = await authClient.auth.signInWithPassword({ email, password });
 
   if (error || !data.user) {
-    return new Response(JSON.stringify({ message: "Invalid credentials" }), { headers, status: 401 });
+    return new Response(JSON.stringify({ message: "Invalid credentials" }), { headers: CORS_HEADERS, status: 401 });
   }
 
-  // Enrich with public.users profile
-  const { data: profile } = await supabase
+  const { data: profile } = await getSupabaseAdmin()
     .from("users")
     .select("id, name, email, is_admin, created_at")
     .eq("id", data.user.id)
@@ -116,23 +107,23 @@ async function handleLogin(req: Request, headers: Record<string, string>) {
         token: data.session?.access_token,
       },
     }),
-    { headers, status: 200 },
+    { headers: CORS_HEADERS, status: 200 },
   );
 }
 
 // POST /auth/logout — proxy to Supabase Auth
-async function handleLogout(req: Request, headers: Record<string, string>) {
+async function handleLogout(req: Request) {
   const authHeader = req.headers.get("Authorization");
   if (!authHeader?.startsWith("Bearer ")) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
+    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers: CORS_HEADERS, status: 401 });
   }
 
   const token = authHeader.replace("Bearer ", "");
-  const { error } = await supabase.auth.admin.signOut(token);
+  const { error } = await getSupabaseAdmin().auth.admin.signOut(token);
 
   if (error) {
-    return new Response(JSON.stringify({ message: "Logout failed" }), { headers, status: 500 });
+    return new Response(JSON.stringify({ message: "Logout failed" }), { headers: CORS_HEADERS, status: 500 });
   }
 
-  return new Response(JSON.stringify({ message: "Logged out successfully" }), { headers, status: 200 });
+  return new Response(JSON.stringify({ message: "Logged out successfully" }), { headers: CORS_HEADERS, status: 200 });
 }
