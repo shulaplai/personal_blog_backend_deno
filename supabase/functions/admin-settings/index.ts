@@ -7,49 +7,23 @@
 // - Bulk upsert: INSERT ... ON CONFLICT (key) DO UPDATE
 // ============================================================================
 
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { CORS_HEADERS, corsResponse } from "../_shared/cors.ts";
+import { getSupabaseAdmin, requireAdmin } from "../_shared/auth.ts";
 
-const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
-const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
-
-const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
-
-serve(async (req: Request) => {
+Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const method = req.method;
-  const headers = {
-    "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
-  };
 
   if (method === "OPTIONS") {
-    return new Response(null, { headers, status: 204 });
+    return corsResponse();
   }
 
-  // Only PUT is supported
   if (method !== "PUT") {
-    return new Response(JSON.stringify({ message: "Method not allowed" }), { headers, status: 405 });
+    return new Response(JSON.stringify({ message: "Method not allowed" }), { headers: CORS_HEADERS, status: 405 });
   }
 
-  // Authenticate
-  const authHeader = req.headers.get("Authorization");
-  if (!authHeader?.startsWith("Bearer ")) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
-  }
-
-  const token = authHeader.replace("Bearer ", "");
-  const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-
-  if (authError || !user) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
-  }
-
-  // Check admin
-  const { data: profile } = await supabase.from("users").select("is_admin").eq("id", user.id).single();
-  if (!profile?.is_admin) {
-    return new Response(JSON.stringify({ message: "Forbidden." }), { headers, status: 403 });
-  }
+  const { user, error } = await requireAdmin(req);
+  if (error) return error;
 
   try {
     const body = await req.json();
@@ -58,11 +32,10 @@ serve(async (req: Request) => {
     if (!Array.isArray(settings)) {
       return new Response(
         JSON.stringify({ message: "Validation failed", errors: { settings: ["The settings field must be an array."] } }),
-        { headers, status: 422 },
+        { headers: CORS_HEADERS, status: 422 },
       );
     }
 
-    // Bulk upsert each setting
     const errors: string[] = [];
     for (const setting of settings) {
       if (!setting.key) {
@@ -70,7 +43,7 @@ serve(async (req: Request) => {
         continue;
       }
 
-      const { error } = await supabase
+      const { error: upsertError } = await getSupabaseAdmin()
         .from("site_settings")
         .upsert({
           key: setting.key,
@@ -79,20 +52,19 @@ serve(async (req: Request) => {
           updated_at: new Date().toISOString(),
         }, { onConflict: "key" });
 
-      if (error) {
-        errors.push(`Failed to update '${setting.key}': ${error.message}`);
+      if (upsertError) {
+        errors.push(`Failed to update '${setting.key}': ${upsertError.message}`);
       }
     }
 
     if (errors.length > 0) {
       return new Response(
         JSON.stringify({ message: "Some settings failed to update", errors }),
-        { headers, status: 422 },
+        { headers: CORS_HEADERS, status: 422 },
       );
     }
 
-    // Return updated settings
-    const { data: updatedSettings } = await supabase
+    const { data: updatedSettings } = await getSupabaseAdmin()
       .from("site_settings")
       .select("*")
       .order("key");
@@ -102,13 +74,13 @@ serve(async (req: Request) => {
         message: "Settings updated successfully",
         data: updatedSettings,
       }),
-      { headers, status: 200 },
+      { headers: CORS_HEADERS, status: 200 },
     );
-  } catch (error) {
-    console.error("Error:", error);
+  } catch (err) {
+    console.error("Error:", err);
     return new Response(
-      JSON.stringify({ message: "Internal server error", error: String(error) }),
-      { headers, status: 500 },
+      JSON.stringify({ message: "Internal server error", error: String(err) }),
+      { headers: CORS_HEADERS, status: 500 },
     );
   }
 });
