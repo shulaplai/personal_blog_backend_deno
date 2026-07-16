@@ -1,58 +1,131 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Personal Blog Backend
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Supabase-powered REST API for my personal blog, portfolio, and novels site.
 
-## About Laravel
+## Tech Stack
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- **Supabase** — PostgreSQL database, Auth, Storage, Edge Functions
+- **Deno 2** — Edge Function runtime (TypeScript)
+- **PostgREST** — Auto-generated REST API from database views
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Project Structure
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```
+supabase/
+├── config.toml              # Supabase project config
+├── migrations/              # PostgreSQL migrations (7 files)
+├── seed.sql                 # Seed data
+└── functions/               # Deno Edge Functions
+    ├── _shared/             # Shared auth + CORS utilities
+    ├── auth/                # Login, logout, me
+    ├── admin-posts/         # Blog post CRUD
+    ├── admin-projects/      # Project CRUD
+    ├── admin-novels-chapters/ # Novel + chapter CRUD
+    ├── admin-media/         # File upload/delete
+    └── admin-settings/      # Site settings
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+## Getting Started
 
-## Contributing
+### Prerequisites
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+- [Supabase CLI](https://supabase.com/docs/guides/cli) 2.x+
+- [Docker](https://docs.docker.com/get-docker/) (for local dev)
 
-## Code of Conduct
+### Local Development
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+```bash
+# Start local Supabase stack
+supabase start
 
-## Security Vulnerabilities
+# Serve edge functions locally
+supabase functions serve
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+# The API is available at:
+# - PostgREST: http://127.0.0.1:54321/rest/v1/
+# - Edge Functions: http://127.0.0.1:54321/functions/v1/
+# - Studio: http://127.0.0.1:54323/
+```
 
-## License
+### Set Environment Variables
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+```bash
+# For local function development, create supabase/functions/.env:
+PROJECT_URL=http://127.0.0.1:54321
+PROJECT_ANON_KEY=your-local-anon-key
+PROJECT_SERVICE_ROLE_KEY=your-local-service-role-key
+```
+
+### Create Admin User
+
+```bash
+# 1. Create user via Supabase Auth (Dashboard or API)
+# 2. Mark as admin:
+supabase db push  # ensure migrations are applied
+# Then in Supabase Studio SQL editor:
+UPDATE public.users SET is_admin = TRUE WHERE email = 'your-email@example.com';
+
+# 3. Seed sample data:
+SELECT seed_sample_data();
+```
+
+### Deploy to Production
+
+```bash
+# Link to Supabase project (first time)
+supabase link --project-ref eaqqcddvppuiahoeturs
+
+# Push migrations
+supabase db push
+
+# Set production secrets
+supabase secrets set --env-file .env
+
+# Deploy all edge functions
+supabase functions deploy
+```
+
+## API Endpoints
+
+### Public (PostgREST)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/rest/v1/post_list_view` | Published posts |
+| GET | `/rest/v1/post_detail_view?slug=eq.{slug}` | Single post |
+| GET | `/rest/v1/project_list_view` | Published projects |
+| GET | `/rest/v1/project_detail_view?slug=eq.{slug}` | Single project |
+| GET | `/rest/v1/novel_list_view` | Novels |
+| GET | `/rest/v1/novel_detail_view?slug=eq.{slug}` | Single novel |
+| GET | `/rest/v1/category_view` | Categories |
+| GET | `/rest/v1/tag_view` | Tags |
+| GET | `/rest/v1/site_settings` | Site settings |
+| GET | `/rest/v1/rpc/health_check` | Health check |
+
+### Auth (Edge Function)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/functions/v1/auth/login` | Login |
+| POST | `/functions/v1/auth/logout` | Logout |
+| GET | `/functions/v1/auth/me` | Current user |
+
+### Admin (Edge Functions — Bearer token required)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/functions/v1/admin-posts` | Create post |
+| PUT | `/functions/v1/admin-posts/{id}` | Update post |
+| DELETE | `/functions/v1/admin-posts/{id}` | Delete post |
+| POST | `/functions/v1/admin-projects` | Create project |
+| PUT | `/functions/v1/admin-projects/{id}` | Update project |
+| DELETE | `/functions/v1/admin-projects/{id}` | Delete project |
+| POST | `/functions/v1/admin-novels-chapters` | Create novel |
+| PUT | `/functions/v1/admin-novels-chapters/{id}` | Update novel |
+| DELETE | `/functions/v1/admin-novels-chapters/{id}` | Delete novel |
+| POST | `/functions/v1/admin-novels-chapters/{id}/chapters` | Create chapter |
+| PUT | `/functions/v1/admin-novels-chapters/{id}/chapters/{chId}` | Update chapter |
+| DELETE | `/functions/v1/admin-novels-chapters/{id}/chapters/{chId}` | Delete chapter |
+| POST | `/functions/v1/admin-media` | Upload media |
+| DELETE | `/functions/v1/admin-media/{id}` | Delete media |
+| PUT | `/functions/v1/admin-settings` | Update settings |
