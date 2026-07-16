@@ -3,8 +3,8 @@
 -- MySQL → PostgreSQL migration for personal blog backend
 -- ============================================================================
 
--- Enable UUID generation (needed for user IDs linked to auth.users)
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+-- Note: pgcrypto extension is already enabled on Supabase.
+-- Use gen_random_uuid() which is available by default.
 
 -- ============================================================================
 -- USERS TABLE
@@ -13,7 +13,7 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 -- ============================================================================
 
 CREATE TABLE public.users (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(255) NOT NULL,
     email VARCHAR(255) UNIQUE NOT NULL,
     is_admin BOOLEAN NOT NULL DEFAULT FALSE,

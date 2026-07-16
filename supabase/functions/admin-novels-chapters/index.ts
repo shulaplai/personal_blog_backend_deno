@@ -16,10 +16,10 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
+const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
 
 function slugify(text: string): string {
   return text
@@ -49,12 +49,12 @@ interface RouteParts {
 }
 
 function parsePath(pathname: string): RouteParts {
-  // Path formats:
-  // /admin/novels
-  // /admin/novels/{novelId}
-  // /admin/novels/{novelId}/chapters
-  // /admin/novels/{novelId}/chapters/{chapterId}
-  const parts = pathname.replace(/^\/admin\/novels\/?/, "").split("/");
+  // Path formats (function-name prefix; legacy /admin/novels also accepted):
+  // /admin-novels-chapters
+  // /admin-novels-chapters/{novelId}
+  // /admin-novels-chapters/{novelId}/chapters
+  // /admin-novels-chapters/{novelId}/chapters/{chapterId}
+  const parts = pathname.replace(/^\/(admin-novels-chapters|admin\/novels)\/?/, "").split("/");
   const novelId = parts[0] || null;
   const chapters = parts[1] === "chapters";
   const chapterId = parts[2] || null;

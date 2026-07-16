@@ -9,11 +9,11 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
+const PROJECT_ANON_KEY = Deno.env.get("PROJECT_ANON_KEY")!;
+const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
 
 serve(async (req: Request) => {
   const url = new URL(req.url);
@@ -75,7 +75,7 @@ async function handleMe(req: Request, headers: Record<string, string>) {
   // Enrich with public.users data
   const { data: profile } = await supabase
     .from("users")
-    .select("id, name, email, is_admin, email_verified_at, created_at")
+    .select("id, name, email, is_admin, created_at")
     .eq("id", user.id)
     .single();
 
@@ -95,7 +95,7 @@ async function handleLogin(req: Request, headers: Record<string, string>) {
   }
 
   // Use Supabase Auth to authenticate
-  const authClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  const authClient = createClient(PROJECT_URL, PROJECT_ANON_KEY);
   const { data, error } = await authClient.auth.signInWithPassword({ email, password });
 
   if (error || !data.user) {
@@ -105,7 +105,7 @@ async function handleLogin(req: Request, headers: Record<string, string>) {
   // Enrich with public.users profile
   const { data: profile } = await supabase
     .from("users")
-    .select("id, name, email, is_admin, email_verified_at, created_at")
+    .select("id, name, email, is_admin, created_at")
     .eq("id", data.user.id)
     .single();
 

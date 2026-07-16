@@ -13,10 +13,10 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
+const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
 
 // Allowed MIME types (same as Laravel StoreMediaRequest)
 const ALLOWED_MIMES = [
@@ -63,7 +63,7 @@ serve(async (req: Request) => {
   }
 
   try {
-    const pathParts = url.pathname.replace(/^\/admin\/media\/?/, "").split("/");
+    const pathParts = url.pathname.replace(/^\/(admin-media|admin\/media)\/?/, "").split("/");
     const resourceId = pathParts[0] || null;
 
     switch (method) {

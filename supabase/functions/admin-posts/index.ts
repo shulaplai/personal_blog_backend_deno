@@ -15,10 +15,10 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
+const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
 
 // Simple slugify function — replaces Laravel's Str::slug()
 function slugify(text: string): string {
@@ -81,8 +81,9 @@ serve(async (req: Request) => {
 
   try {
     // Extract resource ID from URL path
-    // Path format: /admin/posts or /admin/posts/{id}
-    const pathParts = url.pathname.replace(/^\/admin\/posts\/?/, "").split("/");
+    // Path format: /admin-posts or /admin-posts/{id} (edge runtime includes the
+    // function name in pathname; also accept the legacy /admin/posts form)
+    const pathParts = url.pathname.replace(/^\/(admin-posts|admin\/posts)\/?/, "").split("/");
     const resourceId = pathParts[0] || null;
 
     switch (method) {
