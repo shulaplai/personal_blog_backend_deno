@@ -9,13 +9,8 @@
 // - Soft delete via UPDATE SET deleted_at = NOW()
 // ============================================================================
 
-import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
-const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
-
-const supabase = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
+import { CORS_HEADERS, corsResponse } from "../_shared/cors.ts";
+import { getSupabaseAdmin, requireAdmin } from "../_shared/auth.ts";
 
 function slugify(text: string): string {
   return text
@@ -28,36 +23,16 @@ function slugify(text: string): string {
     .replace(/-+$/, "");
 }
 
-serve(async (req: Request) => {
+Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const method = req.method;
-  const headers = {
-    "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
-  };
 
   if (method === "OPTIONS") {
-    return new Response(null, { headers, status: 204 });
+    return corsResponse();
   }
 
-  // Authenticate
-  const authHeader = req.headers.get("Authorization");
-  if (!authHeader?.startsWith("Bearer ")) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
-  }
-
-  const token = authHeader.replace("Bearer ", "");
-  const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-
-  if (authError || !user) {
-    return new Response(JSON.stringify({ message: "Unauthenticated" }), { headers, status: 401 });
-  }
-
-  // Check admin
-  const { data: profile } = await supabase.from("users").select("is_admin").eq("id", user.id).single();
-  if (!profile?.is_admin) {
-    return new Response(JSON.stringify({ message: "Forbidden." }), { headers, status: 403 });
-  }
+  const { user, error } = await requireAdmin(req);
+  if (error) return error;
 
   try {
     const pathParts = url.pathname.replace(/^\/(admin-projects|admin\/projects)\/?/, "").split("/");
@@ -65,29 +40,28 @@ serve(async (req: Request) => {
 
     switch (method) {
       case "POST":
-        return await handleCreate(req, user, headers);
+        return await handleCreate(req, user!);
       case "PUT":
-        return await handleUpdate(req, user, resourceId, headers);
+        return await handleUpdate(req, resourceId);
       case "DELETE":
-        return await handleDelete(resourceId, headers);
+        return await handleDelete(resourceId);
       default:
-        return new Response(JSON.stringify({ message: "Method not allowed" }), { headers, status: 405 });
+        return new Response(JSON.stringify({ message: "Method not allowed" }), { headers: CORS_HEADERS, status: 405 });
     }
-  } catch (error) {
-    console.error("Error:", error);
+  } catch (err) {
+    console.error("Error:", err);
     return new Response(
-      JSON.stringify({ message: "Internal server error", error: String(error) }),
-      { headers, status: 500 },
+      JSON.stringify({ message: "Internal server error", error: String(err) }),
+      { headers: CORS_HEADERS, status: 500 },
     );
   }
 });
 
-async function handleCreate(req: Request, user: any, headers: Record<string, string>) {
+async function handleCreate(req: Request, user: Record<string, unknown>) {
   const body = await req.json();
   const slug = body.slug || slugify(body.title || "");
 
-  // Check slug uniqueness
-  const { data: existing } = await supabase
+  const { data: existing } = await getSupabaseAdmin()
     .from("projects")
     .select("id")
     .eq("slug", slug)
@@ -97,11 +71,11 @@ async function handleCreate(req: Request, user: any, headers: Record<string, str
   if (existing) {
     return new Response(
       JSON.stringify({ message: "Validation failed", errors: { slug: ["The slug has already been taken."] } }),
-      { headers, status: 422 },
+      { headers: CORS_HEADERS, status: 422 },
     );
   }
 
-  const { data: project, error } = await supabase
+  const { data: project, error: insertError } = await getSupabaseAdmin()
     .from("projects")
     .insert({
       user_id: user.id,
@@ -120,19 +94,18 @@ async function handleCreate(req: Request, user: any, headers: Record<string, str
     .select()
     .single();
 
-  if (error) {
+  if (insertError) {
     return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { db: [error.message] } }),
-      { headers, status: 422 },
+      JSON.stringify({ message: "Validation failed", errors: { db: [insertError.message] } }),
+      { headers: CORS_HEADERS, status: 422 },
     );
   }
 
-  // Sync technologies
   if (Array.isArray(body.technologies)) {
     await syncProjectTechnologies(project.id, body.technologies);
   }
 
-  const { data: fullProject } = await supabase
+  const { data: fullProject } = await getSupabaseAdmin()
     .from("project_detail_view")
     .select("*")
     .eq("id", project.id)
@@ -140,13 +113,13 @@ async function handleCreate(req: Request, user: any, headers: Record<string, str
 
   return new Response(
     JSON.stringify({ message: "Project created successfully", data: fullProject }),
-    { headers, status: 201 },
+    { headers: CORS_HEADERS, status: 201 },
   );
 }
 
-async function handleUpdate(req: Request, user: any, resourceId: string | null, headers: Record<string, string>) {
+async function handleUpdate(req: Request, resourceId: string | null) {
   if (!resourceId) {
-    return new Response(JSON.stringify({ message: "Project ID is required" }), { headers, status: 400 });
+    return new Response(JSON.stringify({ message: "Project ID is required" }), { headers: CORS_HEADERS, status: 400 });
   }
 
   const body = await req.json();
@@ -154,7 +127,7 @@ async function handleUpdate(req: Request, user: any, resourceId: string | null, 
 
   if (!body.slug && body.title) {
     slug = slugify(body.title);
-    const { data: existing } = await supabase
+    const { data: existing } = await getSupabaseAdmin()
       .from("projects")
       .select("id")
       .eq("slug", slug)
@@ -165,12 +138,12 @@ async function handleUpdate(req: Request, user: any, resourceId: string | null, 
     if (existing) {
       return new Response(
         JSON.stringify({ message: "Validation failed", errors: { slug: ["The slug has already been taken."] } }),
-        { headers, status: 422 },
+        { headers: CORS_HEADERS, status: 422 },
       );
     }
   }
 
-  const updateData: Record<string, any> = {};
+  const updateData: Record<string, unknown> = {};
   if (body.title !== undefined) updateData.title = body.title;
   if (slug !== undefined) updateData.slug = slug;
   if (body.short_description !== undefined) updateData.short_description = body.short_description;
@@ -183,12 +156,15 @@ async function handleUpdate(req: Request, user: any, resourceId: string | null, 
   if (body.sort_order !== undefined) updateData.sort_order = body.sort_order;
   if (body.completed_at !== undefined) updateData.completed_at = body.completed_at;
 
-  const { error } = await supabase.from("projects").update(updateData).eq("id", resourceId);
+  const { error: updateError } = await getSupabaseAdmin()
+    .from("projects")
+    .update(updateData)
+    .eq("id", resourceId);
 
-  if (error) {
+  if (updateError) {
     return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { db: [error.message] } }),
-      { headers, status: 422 },
+      JSON.stringify({ message: "Validation failed", errors: { db: [updateError.message] } }),
+      { headers: CORS_HEADERS, status: 422 },
     );
   }
 
@@ -196,7 +172,7 @@ async function handleUpdate(req: Request, user: any, resourceId: string | null, 
     await syncProjectTechnologies(resourceId, body.technologies);
   }
 
-  const { data: fullProject } = await supabase
+  const { data: fullProject } = await getSupabaseAdmin()
     .from("project_detail_view")
     .select("*")
     .eq("id", resourceId)
@@ -204,31 +180,34 @@ async function handleUpdate(req: Request, user: any, resourceId: string | null, 
 
   return new Response(
     JSON.stringify({ message: "Project updated successfully", data: fullProject }),
-    { headers, status: 200 },
+    { headers: CORS_HEADERS, status: 200 },
   );
 }
 
-async function handleDelete(resourceId: string | null, headers: Record<string, string>) {
+async function handleDelete(resourceId: string | null) {
   if (!resourceId) {
-    return new Response(JSON.stringify({ message: "Project ID is required" }), { headers, status: 400 });
+    return new Response(JSON.stringify({ message: "Project ID is required" }), { headers: CORS_HEADERS, status: 400 });
   }
 
-  const { error } = await supabase
+  const { error } = await getSupabaseAdmin()
     .from("projects")
     .update({ deleted_at: new Date().toISOString() })
     .eq("id", resourceId);
 
   if (error) {
-    return new Response(JSON.stringify({ message: "Delete failed", error: error.message }), { headers, status: 500 });
+    return new Response(
+      JSON.stringify({ message: "Delete failed", error: error.message }),
+      { headers: CORS_HEADERS, status: 500 },
+    );
   }
 
-  return new Response(null, { headers, status: 204 });
+  return new Response(null, { headers: CORS_HEADERS, status: 204 });
 }
 
-async function syncProjectTechnologies(projectId: string, techIds: number[]) {
-  await supabase.from("project_technology").delete().eq("project_id", projectId);
+async function syncProjectTechnologies(projectId: string | number, techIds: number[]) {
+  await getSupabaseAdmin().from("project_technology").delete().eq("project_id", projectId);
   if (techIds.length > 0) {
     const rows = techIds.map((techId) => ({ project_id: projectId, technology_id: techId }));
-    await supabase.from("project_technology").insert(rows);
+    await getSupabaseAdmin().from("project_technology").insert(rows);
   }
 }
