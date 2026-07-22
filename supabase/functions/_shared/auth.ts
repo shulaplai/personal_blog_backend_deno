@@ -1,22 +1,36 @@
 // Shared auth helpers for edge functions.
-// Provides a cached service_role Supabase client and a requireAdmin()
-// guard that validates the JWT, checks is_admin, and returns either
-// the authenticated user or an error Response.
+// Provides a cached service_role Supabase client, requireAdmin() guard,
+// and a getBearerToken() helper.
 
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { CORS_HEADERS } from "./cors.ts";
+import { unauthenticated, forbidden } from "./errors.ts";
 
-const PROJECT_URL = Deno.env.get("PROJECT_URL")!;
-const PROJECT_SERVICE_ROLE_KEY = Deno.env.get("PROJECT_SERVICE_ROLE_KEY")!;
+function getEnv(key: string): string {
+  const value = Deno.env.get(key);
+  if (!value) {
+    throw new Error(`Missing required environment variable: ${key}`);
+  }
+  return value;
+}
 
 let _supabaseAdmin: SupabaseClient | null = null;
 
-/** Cached service_role client -- reuse across warm requests. */
+/** Cached service_role client — validated env vars, reused across warm requests. */
 export function getSupabaseAdmin(): SupabaseClient {
   if (!_supabaseAdmin) {
-    _supabaseAdmin = createClient(PROJECT_URL, PROJECT_SERVICE_ROLE_KEY);
+    const url = getEnv("PROJECT_URL");
+    const key = getEnv("PROJECT_SERVICE_ROLE_KEY");
+    _supabaseAdmin = createClient(url, key);
   }
   return _supabaseAdmin;
+}
+
+/** Extract Bearer token from Authorization header, or null. */
+export function getBearerToken(req: Request): string | null {
+  const authHeader = req.headers.get("Authorization");
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  return authHeader.replace("Bearer ", "");
 }
 
 export interface AuthResult {
@@ -27,34 +41,20 @@ export interface AuthResult {
 /**
  * Authenticate the request and verify the user is an admin.
  * Returns { user, error: null } on success, or { user: null, error: Response } on failure.
- * The caller should return the error Response immediately.
  */
 export async function requireAdmin(req: Request): Promise<AuthResult> {
-  const authHeader = req.headers.get("Authorization");
-  if (!authHeader?.startsWith("Bearer ")) {
-    return {
-      user: null,
-      error: new Response(
-        JSON.stringify({ message: "Unauthenticated" }),
-        { headers: CORS_HEADERS, status: 401 },
-      ),
-    };
+  const token = getBearerToken(req);
+  if (!token) {
+    return { user: null, error: unauthenticated() };
   }
 
-  const token = authHeader.replace("Bearer ", "");
   const {
     data: { user },
     error: authError,
   } = await getSupabaseAdmin().auth.getUser(token);
 
   if (authError || !user) {
-    return {
-      user: null,
-      error: new Response(
-        JSON.stringify({ message: "Unauthenticated" }),
-        { headers: CORS_HEADERS, status: 401 },
-      ),
-    };
+    return { user: null, error: unauthenticated() };
   }
 
   const { data: profile } = await getSupabaseAdmin()
@@ -64,13 +64,7 @@ export async function requireAdmin(req: Request): Promise<AuthResult> {
     .single();
 
   if (!profile?.is_admin) {
-    return {
-      user: null,
-      error: new Response(
-        JSON.stringify({ message: "Forbidden." }),
-        { headers: CORS_HEADERS, status: 403 },
-      ),
-    };
+    return { user: null, error: forbidden() };
   }
 
   return { user: user as Record<string, unknown>, error: null };
