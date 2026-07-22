@@ -1,4 +1,3 @@
-// ============================================================================
 // Supabase Edge Function: admin-novels-chapters
 // Handles:
 //   POST/PUT/DELETE /admin/novels
@@ -11,17 +10,27 @@
 // - Chapter: auto-set published_at when publishing
 // - Chapter: ownership check (chapter.novel_id == novel.id)
 // - Soft delete on both novels and chapters
-// ============================================================================
 
-import { CORS_HEADERS, corsResponse } from "../_shared/cors.ts";
-import { getSupabaseAdmin, requireAdmin } from "../_shared/auth.ts";
+import { CORS_HEADERS } from "../_shared/cors.ts";
+import { getSupabaseAdmin } from "../_shared/auth.ts";
 import { slugify } from "../_shared/slug.ts";
-
-function computeWordCount(content: string): number {
-  const stripped = content.replace(/<[^>]*>/g, "");
-  const words = stripped.split(/\s+/).filter((w) => w.length > 0);
-  return words.length;
-}
+import {
+  badRequest,
+  notFound,
+  forbidden,
+  methodNotAllowed,
+  validationFailed,
+  conflict,
+} from "../_shared/errors.ts";
+import {
+  novelCreateSchema,
+  novelUpdateSchema,
+  chapterCreateSchema,
+  chapterUpdateSchema,
+  formatZodErrors,
+} from "../_shared/validation.ts";
+import { checkSlugUnique, softDelete } from "../_shared/db.ts";
+import { withAdmin } from "../_shared/middleware.ts";
 
 interface RouteParts {
   novelId: string | null;
@@ -30,7 +39,9 @@ interface RouteParts {
 }
 
 function parsePath(pathname: string): RouteParts {
-  const parts = pathname.replace(/^\/(admin-novels-chapters|admin\/novels)\/?/, "").split("/");
+  const parts = pathname
+    .replace(/^\/(admin-novels-chapters|admin\/novels)\/?/, "")
+    .split("/");
   return {
     novelId: parts[0] || null,
     chapters: parts[1] === "chapters",
@@ -38,66 +49,54 @@ function parsePath(pathname: string): RouteParts {
   };
 }
 
-Deno.serve(async (req: Request) => {
-  const url = new URL(req.url);
+function computeWordCount(content: string): number {
+  const stripped = content.replace(/<[^>]*>/g, "");
+  return stripped.split(/\s+/).filter((w) => w.length > 0).length;
+}
+
+Deno.serve(withAdmin(async (req: Request, user: Record<string, unknown>) => {
+  const { novelId, chapters, chapterId } = parsePath(new URL(req.url).pathname);
   const method = req.method;
 
-  if (method === "OPTIONS") {
-    return corsResponse();
-  }
-
-  const { user, error } = await requireAdmin(req);
-  if (error) return error;
-
-  try {
-    const { novelId, chapters, chapterId } = parsePath(url.pathname);
-
-    if (chapters) {
-      if (!novelId) {
-        return new Response(JSON.stringify({ message: "Novel ID is required" }), { headers: CORS_HEADERS, status: 400 });
-      }
-
-      const { data: novel } = await getSupabaseAdmin()
-        .from("novels")
-        .select("id")
-        .eq("id", novelId)
-        .is("deleted_at", null)
-        .single();
-
-      if (!novel) {
-        return new Response(JSON.stringify({ message: "Novel not found" }), { headers: CORS_HEADERS, status: 404 });
-      }
-
-      switch (method) {
-        case "POST":
-          return await handleChapterCreate(req, novelId);
-        case "PUT":
-          return await handleChapterUpdate(req, novelId, chapterId);
-        case "DELETE":
-          return await handleChapterDelete(novelId, chapterId);
-        default:
-          return new Response(JSON.stringify({ message: "Method not allowed" }), { headers: CORS_HEADERS, status: 405 });
-      }
-    } else {
-      switch (method) {
-        case "POST":
-          return await handleNovelCreate(req, user!);
-        case "PUT":
-          return await handleNovelUpdate(req, novelId);
-        case "DELETE":
-          return await handleNovelDelete(novelId);
-        default:
-          return new Response(JSON.stringify({ message: "Method not allowed" }), { headers: CORS_HEADERS, status: 405 });
-      }
+  if (chapters) {
+    if (!novelId) {
+      return badRequest("Novel ID is required");
     }
-  } catch (err) {
-    console.error("Error:", err);
-    return new Response(
-      JSON.stringify({ message: "Internal server error", error: String(err) }),
-      { headers: CORS_HEADERS, status: 500 },
-    );
+
+    const { data: novel } = await getSupabaseAdmin()
+      .from("novels")
+      .select("id")
+      .eq("id", novelId)
+      .is("deleted_at", null)
+      .single();
+
+    if (!novel) {
+      return notFound("Novel not found");
+    }
+
+    switch (method) {
+      case "POST":
+        return handleChapterCreate(req, novelId);
+      case "PUT":
+        return handleChapterUpdate(req, novelId, chapterId);
+      case "DELETE":
+        return handleChapterDelete(novelId, chapterId);
+      default:
+        return methodNotAllowed();
+    }
+  } else {
+    switch (method) {
+      case "POST":
+        return handleNovelCreate(req, user);
+      case "PUT":
+        return handleNovelUpdate(req, novelId);
+      case "DELETE":
+        return handleNovelDelete(novelId);
+      default:
+        return methodNotAllowed();
+    }
   }
-});
+}));
 
 // ============================================================================
 // NOVEL HANDLERS
@@ -105,42 +104,35 @@ Deno.serve(async (req: Request) => {
 
 async function handleNovelCreate(req: Request, user: Record<string, unknown>) {
   const body = await req.json();
-  const slug = body.slug || slugify(body.title || "");
+  const parsed = novelCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return validationFailed(formatZodErrors(parsed.error));
+  }
 
-  const { data: existing } = await getSupabaseAdmin()
-    .from("novels")
-    .select("id")
-    .eq("slug", slug)
-    .is("deleted_at", null)
-    .maybeSingle();
+  const data = parsed.data;
+  const slug = data.slug ?? slugify(data.title);
 
-  if (existing) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { slug: ["The slug has already been taken."] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+  if (!(await checkSlugUnique("novels", slug))) {
+    return conflict("A novel with this slug already exists.");
   }
 
   const { data: novel, error: insertError } = await getSupabaseAdmin()
     .from("novels")
     .insert({
       user_id: user.id,
-      title: body.title,
+      title: data.title,
       slug,
-      description: body.description || null,
-      cover_image: body.cover_image || null,
-      genre: body.genre || null,
-      status: body.status || "ongoing",
-      is_featured: body.is_featured || false,
+      description: data.description ?? null,
+      cover_image: data.cover_image ?? null,
+      genre: data.genre ?? null,
+      status: data.status,
+      is_featured: data.is_featured,
     })
     .select()
     .single();
 
   if (insertError) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { db: [insertError.message] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({ db: [insertError.message] });
   }
 
   const { data: fullNovel } = await getSupabaseAdmin()
@@ -157,38 +149,33 @@ async function handleNovelCreate(req: Request, user: Record<string, unknown>) {
 
 async function handleNovelUpdate(req: Request, novelId: string | null) {
   if (!novelId) {
-    return new Response(JSON.stringify({ message: "Novel ID is required" }), { headers: CORS_HEADERS, status: 400 });
+    return badRequest("Novel ID is required");
   }
 
   const body = await req.json();
+  const parsed = novelUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return validationFailed(formatZodErrors(parsed.error));
+  }
+
+  const data = parsed.data;
   let slug: string | undefined;
 
-  if (!body.slug && body.title) {
-    slug = slugify(body.title);
-    const { data: existing } = await getSupabaseAdmin()
-      .from("novels")
-      .select("id")
-      .eq("slug", slug)
-      .is("deleted_at", null)
-      .neq("id", novelId)
-      .maybeSingle();
-
-    if (existing) {
-      return new Response(
-        JSON.stringify({ message: "Validation failed", errors: { slug: ["The slug has already been taken."] } }),
-        { headers: CORS_HEADERS, status: 422 },
-      );
+  if (!data.slug && data.title) {
+    slug = slugify(data.title);
+    if (!(await checkSlugUnique("novels", slug, novelId))) {
+      return conflict("A novel with this slug already exists.");
     }
   }
 
   const updateData: Record<string, unknown> = {};
-  if (body.title !== undefined) updateData.title = body.title;
+  if (data.title !== undefined) updateData.title = data.title;
   if (slug !== undefined) updateData.slug = slug;
-  if (body.description !== undefined) updateData.description = body.description;
-  if (body.cover_image !== undefined) updateData.cover_image = body.cover_image;
-  if (body.genre !== undefined) updateData.genre = body.genre;
-  if (body.status !== undefined) updateData.status = body.status;
-  if (body.is_featured !== undefined) updateData.is_featured = body.is_featured;
+  if (data.description !== undefined) updateData.description = data.description;
+  if (data.cover_image !== undefined) updateData.cover_image = data.cover_image;
+  if (data.genre !== undefined) updateData.genre = data.genre;
+  if (data.status !== undefined) updateData.status = data.status;
+  if (data.is_featured !== undefined) updateData.is_featured = data.is_featured;
 
   const { error: updateError } = await getSupabaseAdmin()
     .from("novels")
@@ -196,10 +183,7 @@ async function handleNovelUpdate(req: Request, novelId: string | null) {
     .eq("id", novelId);
 
   if (updateError) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { db: [updateError.message] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({ db: [updateError.message] });
   }
 
   const { data: fullNovel } = await getSupabaseAdmin()
@@ -216,17 +200,13 @@ async function handleNovelUpdate(req: Request, novelId: string | null) {
 
 async function handleNovelDelete(novelId: string | null) {
   if (!novelId) {
-    return new Response(JSON.stringify({ message: "Novel ID is required" }), { headers: CORS_HEADERS, status: 400 });
+    return badRequest("Novel ID is required");
   }
 
-  const { error } = await getSupabaseAdmin()
-    .from("novels")
-    .update({ deleted_at: new Date().toISOString() })
-    .eq("id", novelId);
-
+  const { error } = await softDelete("novels", novelId);
   if (error) {
     return new Response(
-      JSON.stringify({ message: "Delete failed", error: error.message }),
+      JSON.stringify({ message: "Delete failed", error }),
       { headers: CORS_HEADERS, status: 500 },
     );
   }
@@ -240,31 +220,35 @@ async function handleNovelDelete(novelId: string | null) {
 
 async function handleChapterCreate(req: Request, novelId: string) {
   const body = await req.json();
-  const wordCount = computeWordCount(body.content || "");
-  const isPublishing = (body.status || "draft") === "published";
-  const publishedAt = isPublishing && !body.published_at
-    ? new Date().toISOString()
-    : body.published_at || null;
+  const parsed = chapterCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return validationFailed(formatZodErrors(parsed.error));
+  }
+
+  const data = parsed.data;
+  const wordCount = data.word_count ?? computeWordCount(data.content);
+  const isPublishing = data.status === "published";
+  const publishedAt =
+    isPublishing && !data.published_at
+      ? new Date().toISOString()
+      : data.published_at ?? null;
 
   const { data: chapter, error: insertError } = await getSupabaseAdmin()
     .from("chapters")
     .insert({
       novel_id: novelId,
-      title: body.title,
-      chapter_number: body.chapter_number,
-      content: body.content || "",
-      word_count: body.word_count ?? wordCount,
-      status: body.status || "draft",
+      title: data.title,
+      chapter_number: data.chapter_number,
+      content: data.content,
+      word_count: wordCount,
+      status: data.status,
       published_at: publishedAt,
     })
     .select()
     .single();
 
   if (insertError) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { db: [insertError.message] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({ db: [insertError.message] });
   }
 
   const { data: fullChapter } = await getSupabaseAdmin()
@@ -285,44 +269,50 @@ async function handleChapterUpdate(
   chapterId: string | null,
 ) {
   if (!chapterId) {
-    return new Response(JSON.stringify({ message: "Chapter ID is required" }), { headers: CORS_HEADERS, status: 400 });
+    return badRequest("Chapter ID is required");
   }
 
   const { data: currentChapter } = await getSupabaseAdmin()
     .from("chapters")
-    .select("novel_id, status, content")
+    .select("novel_id, status")
     .eq("id", chapterId)
     .is("deleted_at", null)
     .single();
 
   if (!currentChapter) {
-    return new Response(JSON.stringify({ message: "Not found" }), { headers: CORS_HEADERS, status: 404 });
+    return notFound("Chapter not found");
   }
 
   if (currentChapter.novel_id !== Number(novelId)) {
-    return new Response(JSON.stringify({ message: "Not found" }), { headers: CORS_HEADERS, status: 404 });
+    return forbidden();
   }
 
   const body = await req.json();
+  const parsed = chapterUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return validationFailed(formatZodErrors(parsed.error));
+  }
+
+  const data = parsed.data;
 
   let wordCount: number | undefined;
-  if (body.content !== undefined) {
-    wordCount = body.word_count ?? computeWordCount(body.content);
+  if (data.content !== undefined) {
+    wordCount = data.word_count ?? computeWordCount(data.content);
   }
 
   let publishedAt: string | null | undefined;
-  if (body.status === "published" && currentChapter.status !== "published") {
+  if (data.status === "published" && currentChapter.status !== "published") {
     publishedAt = new Date().toISOString();
-  } else if (body.published_at !== undefined) {
-    publishedAt = body.published_at;
+  } else if (data.published_at !== undefined) {
+    publishedAt = data.published_at;
   }
 
   const updateData: Record<string, unknown> = {};
-  if (body.title !== undefined) updateData.title = body.title;
-  if (body.chapter_number !== undefined) updateData.chapter_number = body.chapter_number;
-  if (body.content !== undefined) updateData.content = body.content;
+  if (data.title !== undefined) updateData.title = data.title;
+  if (data.chapter_number !== undefined) updateData.chapter_number = data.chapter_number;
+  if (data.content !== undefined) updateData.content = data.content;
   if (wordCount !== undefined) updateData.word_count = wordCount;
-  if (body.status !== undefined) updateData.status = body.status;
+  if (data.status !== undefined) updateData.status = data.status;
   if (publishedAt !== undefined) updateData.published_at = publishedAt;
 
   const { error: updateError } = await getSupabaseAdmin()
@@ -331,10 +321,7 @@ async function handleChapterUpdate(
     .eq("id", chapterId);
 
   if (updateError) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { db: [updateError.message] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({ db: [updateError.message] });
   }
 
   const { data: fullChapter } = await getSupabaseAdmin()
@@ -351,7 +338,7 @@ async function handleChapterUpdate(
 
 async function handleChapterDelete(novelId: string, chapterId: string | null) {
   if (!chapterId) {
-    return new Response(JSON.stringify({ message: "Chapter ID is required" }), { headers: CORS_HEADERS, status: 400 });
+    return badRequest("Chapter ID is required");
   }
 
   const { data: chapter } = await getSupabaseAdmin()
@@ -361,18 +348,18 @@ async function handleChapterDelete(novelId: string, chapterId: string | null) {
     .is("deleted_at", null)
     .single();
 
-  if (!chapter || chapter.novel_id !== Number(novelId)) {
-    return new Response(JSON.stringify({ message: "Not found" }), { headers: CORS_HEADERS, status: 404 });
+  if (!chapter) {
+    return notFound("Chapter not found");
   }
 
-  const { error } = await getSupabaseAdmin()
-    .from("chapters")
-    .update({ deleted_at: new Date().toISOString() })
-    .eq("id", chapterId);
+  if (chapter.novel_id !== Number(novelId)) {
+    return forbidden();
+  }
 
+  const { error } = await softDelete("chapters", chapterId);
   if (error) {
     return new Response(
-      JSON.stringify({ message: "Delete failed", error: error.message }),
+      JSON.stringify({ message: "Delete failed", error }),
       { headers: CORS_HEADERS, status: 500 },
     );
   }
