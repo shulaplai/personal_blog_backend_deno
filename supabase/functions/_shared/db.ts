@@ -35,11 +35,6 @@ export async function softDelete(
   return { error: error?.message ?? null };
 }
 
-/**
- * Sync a many-to-many pivot table.
- * Insert new rows FIRST, then delete old rows -- if insert fails,
- * old rows are preserved (no data-loss window).
- */
 export async function syncPivot(
   table: string,
   parentCol: string,
@@ -47,6 +42,11 @@ export async function syncPivot(
   childCol: string,
   childIds: number[],
 ): Promise<void> {
+  await getSupabaseAdmin()
+    .from(table)
+    .delete()
+    .eq(parentCol, parentId);
+
   if (childIds.length > 0) {
     const rows = childIds.map((childId) => ({
       [parentCol]: parentId,
@@ -54,9 +54,4 @@ export async function syncPivot(
     }));
     await getSupabaseAdmin().from(table).insert(rows);
   }
-
-  await getSupabaseAdmin()
-    .from(table)
-    .delete()
-    .eq(parentCol, parentId);
 }
