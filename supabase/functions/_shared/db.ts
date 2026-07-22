@@ -18,7 +18,11 @@ export async function checkSlugUnique(
     query = query.neq("id", excludeId);
   }
 
-  const { data } = await query.maybeSingle();
+  const { data, error } = await query.maybeSingle();
+  if (error) {
+    console.error(`checkSlugUnique error for table ${table}:`, error.message);
+    return false;
+  }
   return data === null;
 }
 
@@ -41,17 +45,29 @@ export async function syncPivot(
   parentId: string,
   childCol: string,
   childIds: number[],
-): Promise<void> {
-  await getSupabaseAdmin()
+): Promise<{ error: string | null }> {
+  const { error: deleteError } = await getSupabaseAdmin()
     .from(table)
     .delete()
     .eq(parentCol, parentId);
+
+  if (deleteError) {
+    return { error: deleteError.message };
+  }
 
   if (childIds.length > 0) {
     const rows = childIds.map((childId) => ({
       [parentCol]: parentId,
       [childCol]: childId,
     }));
-    await getSupabaseAdmin().from(table).insert(rows);
+    const { error: insertError } = await getSupabaseAdmin()
+      .from(table)
+      .insert(rows);
+
+    if (insertError) {
+      return { error: insertError.message };
+    }
   }
+
+  return { error: null };
 }

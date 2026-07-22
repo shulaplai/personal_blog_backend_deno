@@ -58,7 +58,7 @@ async function handleCreate(req: Request, user: Record<string, unknown>) {
   }
 
   const data = parsed.data;
-  const slug = data.slug ?? slugify(data.title);
+  const slug = data.slug || slugify(data.title);
 
   if (!(await checkSlugUnique("posts", slug))) {
     return conflict("A post with this slug already exists.");
@@ -131,6 +131,7 @@ async function handleUpdate(req: Request, resourceId: string | null) {
     .from("posts")
     .select("status")
     .eq("id", resourceId)
+    .is("deleted_at", null)
     .single();
 
   if (!currentPost) {

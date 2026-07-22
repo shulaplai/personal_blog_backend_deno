@@ -110,7 +110,7 @@ async function handleNovelCreate(req: Request, user: Record<string, unknown>) {
   }
 
   const data = parsed.data;
-  const slug = data.slug ?? slugify(data.title);
+  const slug = data.slug || slugify(data.title);
 
   if (!(await checkSlugUnique("novels", slug))) {
     return conflict("A novel with this slug already exists.");
@@ -166,6 +166,17 @@ async function handleNovelUpdate(req: Request, novelId: string | null) {
     if (!(await checkSlugUnique("novels", slug, novelId))) {
       return conflict("A novel with this slug already exists.");
     }
+  }
+
+  const { data: currentNovel } = await getSupabaseAdmin()
+    .from("novels")
+    .select("id")
+    .eq("id", novelId)
+    .is("deleted_at", null)
+    .single();
+
+  if (!currentNovel) {
+    return notFound("Novel not found");
   }
 
   const updateData: Record<string, unknown> = {};

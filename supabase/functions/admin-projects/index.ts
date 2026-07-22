@@ -54,7 +54,7 @@ async function handleCreate(req: Request, user: Record<string, unknown>) {
   }
 
   const data = parsed.data;
-  const slug = data.slug ?? slugify(data.title);
+  const slug = data.slug || slugify(data.title);
 
   if (!(await checkSlugUnique("projects", slug))) {
     return conflict("A project with this slug already exists.");
