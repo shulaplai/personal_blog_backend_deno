@@ -8,68 +8,54 @@ on:
 
 jobs:
   lint:
-    name: Code Style (Pint)
+    name: Lint (Deno)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: denoland/setup-deno@v2
         with:
-          php-version: '8.3'
-          tools: composer
-      - run: composer install --no-interaction --prefer-dist
-      - run: ./vendor/bin/pint --test --ansi
+          deno-version: "2"
+      - run: deno lint supabase/functions/
 
-  static-analysis:
-    name: Static Analysis (PHPStan)
+  type-check:
+    name: Type Check (Deno)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: denoland/setup-deno@v2
         with:
-          php-version: '8.3'
-          tools: composer
-      - run: composer install --no-interaction --prefer-dist
-      - run: ./vendor/bin/phpstan analyse --ansi
+          deno-version: "2"
+      - run: deno check supabase/functions/_shared/*.ts supabase/functions/auth/index.ts supabase/functions/admin-*/index.ts
 
-  tests:
-    name: Tests (PHPUnit)
+  test-unit:
+    name: Unit Tests (Deno)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-    services:
-      mysql:
-        image: mysql:8.0
-        env:
-          MYSQL_ROOT_PASSWORD: password
-          MYSQL_DATABASE: testing
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h localhost"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: denoland/setup-deno@v2
         with:
-          php-version: '8.3'
-          extensions: pdo_mysql
-          tools: composer
-      - run: composer install --no-interaction --prefer-dist
-      - name: Run tests
+          deno-version: "2"
+      - run: deno test supabase/functions/_shared/*.test.ts
+
+  test-integration:
+    name: Integration Tests (Supabase)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: "2"
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: supabase start
+      - name: Extract Supabase keys
+        run: |
+          SUPABASE_ANON_KEY=$(supabase status 2>/dev/null | awk '/anon key:/ {print $NF}')
+          SUPABASE_SERVICE_ROLE_KEY=$(supabase status 2>/dev/null | awk '/service_role key:/ {print $NF}')
+          echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" >> $GITHUB_ENV
+          echo "SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY" >> $GITHUB_ENV
+      - run: deno test --allow-all supabase/functions/
         env:
-          DB_CONNECTION: mysql
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: testing
-          DB_USERNAME: root
-          DB_PASSWORD: password
-        run: ./vendor/bin/phpunit --testdox
+          CI: true
+          SUPABASE_URL: http://127.0.0.1:54321
