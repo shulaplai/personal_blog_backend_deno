@@ -14,17 +14,7 @@
 
 import { CORS_HEADERS, corsResponse } from "../_shared/cors.ts";
 import { getSupabaseAdmin, requireAdmin } from "../_shared/auth.ts";
-
-function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .trim()
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^\w\-]+/g, "")
-    .replace(/\-\-+/g, "-")
-    .replace(/^-+/, "")
-    .replace(/-+$/, "");
-}
+import { slugify } from "../_shared/slug.ts";
 
 Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
