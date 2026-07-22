@@ -1,4 +1,3 @@
-// ============================================================================
 // Supabase Edge Function: admin-media
 // Handles: POST /admin/media/upload, DELETE /admin/media/{id}
 //
@@ -8,11 +7,18 @@
 // - Upload to Supabase Storage bucket "media"
 // - Insert metadata into media table
 // - DELETE: remove from storage + DB
-// ============================================================================
 
-import { CORS_HEADERS, corsResponse } from "../_shared/cors.ts";
-import { getSupabaseAdmin, requireAdmin } from "../_shared/auth.ts";
+import { CORS_HEADERS } from "../_shared/cors.ts";
+import { getSupabaseAdmin } from "../_shared/auth.ts";
+import {
+  badRequest,
+  notFound,
+  methodNotAllowed,
+  validationFailed,
+} from "../_shared/errors.ts";
+import { withAdmin } from "../_shared/middleware.ts";
 
+const MEDIA_BUCKET = "media";
 const ALLOWED_MIMES = [
   "image/jpeg",
   "image/png",
@@ -25,75 +31,62 @@ const ALLOWED_MIMES = [
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
-Deno.serve(async (req: Request) => {
-  const url = new URL(req.url);
-  const method = req.method;
+function parseRoute(req: Request): { resourceId: string | null } {
+  const parts = new URL(req.url).pathname
+    .replace(/^\/(admin-media|admin\/media)\/?/, "")
+    .split("/");
+  return { resourceId: parts[0] || null };
+}
 
-  if (method === "OPTIONS") {
-    return corsResponse();
-  }
-
-  const { user, error } = await requireAdmin(req);
-  if (error) return error;
-
+/** Extract the storage object path from a Supabase public URL. */
+function extractStoragePath(publicUrl: string): string | null {
   try {
-    const pathParts = url.pathname.replace(/^\/(admin-media|admin\/media)\/?/, "").split("/");
-    const resourceId = pathParts[0] || null;
-
-    switch (method) {
-      case "POST":
-        return await handleUpload(req, user!);
-      case "DELETE":
-        return await handleDelete(resourceId);
-      default:
-        return new Response(JSON.stringify({ message: "Method not allowed" }), { headers: CORS_HEADERS, status: 405 });
-    }
-  } catch (err) {
-    console.error("Error:", err);
-    return new Response(
-      JSON.stringify({ message: "Internal server error", error: String(err) }),
-      { headers: CORS_HEADERS, status: 500 },
-    );
+    const url = new URL(publicUrl);
+    const parts = url.pathname.split("/storage/v1/object/public/media/");
+    return parts[1] ? decodeURIComponent(parts[1]) : null;
+  } catch {
+    return null;
   }
-});
+}
+
+Deno.serve(withAdmin(async (req: Request, user: Record<string, unknown>) => {
+  const { method, resourceId } = { ...parseRoute(req), method: req.method };
+
+  switch (method) {
+    case "POST":
+      return handleUpload(req, user);
+    case "DELETE":
+      return handleDelete(resourceId);
+    default:
+      return methodNotAllowed();
+  }
+}));
 
 async function handleUpload(req: Request, user: Record<string, unknown>) {
-  const contentType = req.headers.get("content-type") || "";
+  const contentType = req.headers.get("content-type") ?? "";
   if (!contentType.includes("multipart/form-data")) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { file: ["Content-Type must be multipart/form-data"] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({
+      file: ["Content-Type must be multipart/form-data"],
+    });
   }
 
   const formData = await req.formData();
   const file = formData.get("file");
 
   if (!file || !(file instanceof File)) {
-    return new Response(
-      JSON.stringify({ message: "Validation failed", errors: { file: ["The file field is required."] } }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({ file: ["The file field is required."] });
   }
 
   if (!ALLOWED_MIMES.includes(file.type)) {
-    return new Response(
-      JSON.stringify({
-        message: "Validation failed",
-        errors: { file: [`The file must be one of: ${ALLOWED_MIMES.join(", ")}`] },
-      }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({
+      file: [`The file must be one of: ${ALLOWED_MIMES.join(", ")}`],
+    });
   }
 
   if (file.size > MAX_FILE_SIZE) {
-    return new Response(
-      JSON.stringify({
-        message: "Validation failed",
-        errors: { file: ["The file must not be larger than 10MB."] },
-      }),
-      { headers: CORS_HEADERS, status: 422 },
-    );
+    return validationFailed({
+      file: ["The file must not be larger than 10MB."],
+    });
   }
 
   const now = new Date();
@@ -104,8 +97,9 @@ async function handleUpload(req: Request, user: Record<string, unknown>) {
   const storagePath = `uploads/${year}/${month}/${day}/${uniqueId}-${file.name}`;
 
   const fileBuffer = await file.arrayBuffer();
-  const { error: uploadError } = await getSupabaseAdmin().storage
-    .from("media")
+  const { error: uploadError } = await getSupabaseAdmin()
+    .storage
+    .from(MEDIA_BUCKET)
     .upload(storagePath, fileBuffer, {
       contentType: file.type,
       upsert: false,
@@ -118,7 +112,10 @@ async function handleUpload(req: Request, user: Record<string, unknown>) {
     );
   }
 
-  const { data: urlData } = getSupabaseAdmin().storage.from("media").getPublicUrl(storagePath);
+  const { data: urlData } = getSupabaseAdmin()
+    .storage
+    .from(MEDIA_BUCKET)
+    .getPublicUrl(storagePath);
 
   const { data: media, error: dbError } = await getSupabaseAdmin()
     .from("media")
@@ -128,13 +125,14 @@ async function handleUpload(req: Request, user: Record<string, unknown>) {
       path: urlData.publicUrl,
       mime_type: file.type,
       size: file.size,
-      alt_text: formData.get("alt_text")?.toString() || null,
+      alt_text: formData.get("alt_text")?.toString() ?? null,
     })
     .select()
     .single();
 
   if (dbError) {
-    await getSupabaseAdmin().storage.from("media").remove([storagePath]);
+    // Cleanup: remove uploaded file if DB insert fails
+    await getSupabaseAdmin().storage.from(MEDIA_BUCKET).remove([storagePath]);
     return new Response(
       JSON.stringify({ message: "Failed to save media record", error: dbError.message }),
       { headers: CORS_HEADERS, status: 500 },
@@ -149,7 +147,7 @@ async function handleUpload(req: Request, user: Record<string, unknown>) {
 
 async function handleDelete(resourceId: string | null) {
   if (!resourceId) {
-    return new Response(JSON.stringify({ message: "Media ID is required" }), { headers: CORS_HEADERS, status: 400 });
+    return badRequest("Media ID is required");
   }
 
   const { data: media, error: fetchError } = await getSupabaseAdmin()
@@ -159,12 +157,12 @@ async function handleDelete(resourceId: string | null) {
     .single();
 
   if (fetchError || !media) {
-    return new Response(JSON.stringify({ message: "Media not found" }), { headers: CORS_HEADERS, status: 404 });
+    return notFound("Media not found");
   }
 
-  const urlPath = media.path.split("/storage/v1/object/public/media/")[1];
-  if (urlPath) {
-    await getSupabaseAdmin().storage.from("media").remove([urlPath]);
+  const storagePath = extractStoragePath(media.path);
+  if (storagePath) {
+    await getSupabaseAdmin().storage.from(MEDIA_BUCKET).remove([storagePath]);
   }
 
   const { error: deleteError } = await getSupabaseAdmin()
